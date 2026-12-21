@@ -87,11 +87,12 @@ LABEL_REAL = "Real"
 LABEL_FAKE = "Fake"
 POSITIVE_LABEL = LABEL_FAKE
 
-# Infodemic split (Sec 4.1)
-INFODEMIC_TRAIN_RATIO = 0.70
-INFODEMIC_VAL_RATIO = 0.10
-INFODEMIC_TEST_RATIO = 0.20
+# Splits (Sec 4.1): stratified 70/10/20, seed 42, for all three datasets;
+# ArCOV19-Rumors is split at the tweet level (one row = one tweet).
+SPLIT_RATIOS = (0.70, 0.10, 0.20)
+INFODEMIC_TRAIN_RATIO, INFODEMIC_VAL_RATIO, INFODEMIC_TEST_RATIO = SPLIT_RATIOS
 SPLIT_SEED = 42
+DATASET_NAMES = ("infodemic", "rumors", "ans")
 
 # ---------------------------------------------------------------------------
 # Models (Table 3)
@@ -147,6 +148,11 @@ EMBEDDING_COMPARE_BACKBONE = "silma"
 
 # Stability CI (Table 8): t critical df=3, 95%
 T_CRIT_DF3_95 = 3.182
+
+# Significance testing (Sec 5.4.1)
+BOOTSTRAP_RESAMPLES = 10_000
+BOOTSTRAP_SEED = 42
+SIGNIFICANCE_ALPHA = 0.05
 
 # Secrets / tokens
 SERPER_API_KEY_ENV = "SERPER_API_KEY"

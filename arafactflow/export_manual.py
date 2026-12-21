@@ -1,4 +1,10 @@
-"""Export packs for Sec 4.4 (claim restructure) and Sec 4.6 (evidence quality)."""
+"""Export packs for Sec 4.4 (claim restructure) and Sec 4.6 (evidence quality).
+
+Each annotation field has three columns: ``<field>_a`` and ``<field>_b`` for the two
+independent annotators, and ``<field>_final`` for the adjudicated label. Accuracy and
+Wilson CIs use ``_final`` where filled (else annotator A); inter-annotator agreement
+(raw agreement, Cohen's kappa, PABAK) compares A with B.
+"""
 
 from __future__ import annotations
 
@@ -18,9 +24,41 @@ from .config import (
     TAU,
     ensure_dirs,
 )
-from .metrics import wilson_ci
+from .metrics import agreement, wilson_ci
 from .pipeline import AraFactFlowPipeline
 from .prompts import format_claim_restructure
+
+ANNOTATORS = ("a", "b")
+CLAIM_CRITERIA = (
+    "crit_i_primary_claim",
+    "crit_ii_meaning_preserved",
+    "crit_iii_self_contained",
+)
+
+
+def _annotation_columns(field: str) -> dict[str, str]:
+    return {f"{field}_{who}": "" for who in (*ANNOTATORS, "final")}
+
+
+def _labels(df: pd.DataFrame, field: str, who: str) -> pd.Series:
+    """Numeric labels of one annotator (NaN when empty); ``field`` alone is read as annotator A."""
+    col = f"{field}_{who}"
+    if col not in df.columns and who == "a" and field in df.columns:
+        col = field
+    if col not in df.columns:
+        return pd.Series([float("nan")] * len(df), index=df.index)
+    return pd.to_numeric(df[col], errors="coerce")
+
+
+def _final(df: pd.DataFrame, field: str) -> pd.Series:
+    """Adjudicated labels: ``_final`` where filled, otherwise annotator A."""
+    return _labels(df, field, "final").fillna(_labels(df, field, "a"))
+
+
+def _rate(values: pd.Series) -> dict:
+    vals = values.dropna().astype(int)
+    p, lo, hi = wilson_ci(int(vals.sum()), len(vals))
+    return {"successes": int(vals.sum()), "n": len(vals), "rate": p, "wilson_low": lo, "wilson_high": hi}
 
 
 def _sample_nonoverlapping(df: pd.DataFrame, sizes: tuple[int, ...], seed: int) -> dict[int, pd.DataFrame]:
@@ -54,52 +92,51 @@ def export_claim_restructure_samples(
         rows = []
         for _, row in sdf.iterrows():
             rs = pipeline.llm.restructure_claim(format_claim_restructure(row["text"]))
-            rows.append(
-                {
-                    "sample_id": row["id"],
-                    "original_text": row["text"],
-                    "restructured_claim": rs["claim"],
-                    # annotation columns (fill manually)
-                    "crit_i_primary_claim": "",
-                    "crit_ii_meaning_preserved": "",
-                    "crit_iii_self_contained": "",
-                    "correct_all_three": "",
-                }
-            )
+            record = {
+                "sample_id": row["id"],
+                "original_text": row["text"],
+                "restructured_claim": rs["claim"],
+            }
+            for crit in CLAIM_CRITERIA:
+                record.update(_annotation_columns(crit))
+            rows.append(record)
         path = out_dir / f"claim_restructure_n{size}.csv"
         pd.DataFrame(rows).to_csv(path, index=False, encoding="utf-8-sig")
         paths[f"n{size}"] = path
     with (out_dir / "README.txt").open("w", encoding="utf-8") as f:
         f.write(
-            "Sec 4.4 manual annotation.\n"
-            "Set each crit_* to 1/0. correct_all_three = 1 iff all three are 1.\n"
+            "Sec 4.4 manual annotation by two independent annotators.\n"
+            "Annotator A fills the *_a columns and annotator B the *_b columns with 1/0.\n"
+            "After discussing disagreements, put the agreed label in *_final.\n"
+            "A restructuring is correct iff all three criteria are 1.\n"
             "Hide gold labels / predictions / evidence from annotators.\n"
         )
     return paths
 
 
 def score_claim_restructure_annotations(csv_path: Path) -> dict:
-    """Compute accuracy + Wilson 95% CI after manual labels filled."""
+    """Accuracy + Wilson 95% CI on adjudicated labels, and A-vs-B agreement per criterion and overall."""
     df = pd.read_csv(csv_path)
-    if "correct_all_three" in df.columns and df["correct_all_three"].notna().any():
-        correct = df["correct_all_three"].fillna(0).astype(int)
-    else:
-        cols = [
-            "crit_i_primary_claim",
-            "crit_ii_meaning_preserved",
-            "crit_iii_self_contained",
-        ]
-        correct = (df[cols].fillna(0).astype(int).sum(axis=1) == 3).astype(int)
-    n = len(correct)
-    successes = int(correct.sum())
-    p, lo, hi = wilson_ci(successes, n)
+    finals = pd.concat([_final(df, c) for c in CLAIM_CRITERIA], axis=1)
+    complete = finals.notna().all(axis=1)
+    correct = (finals[complete].astype(int).sum(axis=1) == len(CLAIM_CRITERIA)).astype(int)
+    p, lo, hi = wilson_ci(int(correct.sum()), len(correct))
+
+    agree = {c: agreement(_labels(df, c, "a"), _labels(df, c, "b")) for c in CLAIM_CRITERIA}
+    overall = {}
+    for who in ANNOTATORS:
+        lab = pd.concat([_labels(df, c, who) for c in CLAIM_CRITERIA], axis=1)
+        overall[who] = (lab.sum(axis=1) == len(CLAIM_CRITERIA)).astype(float).where(lab.notna().all(axis=1))
+    agree["overall_correct"] = agreement(overall["a"], overall["b"])
     return {
         "path": str(csv_path),
-        "successes": successes,
-        "n": n,
+        "successes": int(correct.sum()),
+        "n": int(len(correct)),
         "accuracy": p,
         "wilson_low": lo,
         "wilson_high": hi,
+        "per_criterion": {c: _rate(_final(df, c)) for c in CLAIM_CRITERIA},
+        "agreement": agree,
     }
 
 
@@ -131,9 +168,8 @@ def export_evidence_quality_sample(
                 "r_max": result.get("r_max"),
                 "used_fallback": result.get("used_fallback"),
                 "n_selected": len(result.get("selected_evidence") or []),
-                # sufficiency annotated only when not fallback
-                "sufficient_for_verification": "",
-                "has_relevant_in_selected": "",
+                # annotated only for claims that passed tau (used_fallback == False)
+                **_annotation_columns("sufficient_for_verification"),
             }
         )
         ranked = result.get("all_ranked") or []
@@ -148,7 +184,7 @@ def export_evidence_quality_sample(
                     "title": sn.get("title"),
                     "snippet": sn.get("snippet"),
                     "selected_topk": sn.get("url") in selected_urls,
-                    "relevant_same_event": "",
+                    **_annotation_columns("relevant_same_event"),
                 }
             )
 
@@ -166,39 +202,76 @@ def export_evidence_quality_sample(
     }
     with (out_dir / "meta.json").open("w", encoding="utf-8") as f:
         json.dump(meta, f, indent=2)
+    with (out_dir / "README.txt").open("w", encoding="utf-8") as f:
+        f.write(
+            "Sec 4.6 evidence annotation by two independent annotators.\n"
+            "evidence_snippets.csv: relevant_same_event_a / _b = 1 if the snippet concerns the same event.\n"
+            "evidence_claims.csv: sufficient_for_verification_a / _b = 1 if the selected snippets suffice\n"
+            "to verify the claim (only for rows with used_fallback == False).\n"
+            "Put adjudicated labels in the *_final columns.\n"
+        )
     return out_dir
 
 
+def _bool_col(s: pd.Series) -> pd.Series:
+    return s.astype(str).str.strip().str.lower().isin({"true", "1", "1.0"})
+
+
+def _claim_level(claims: pd.DataFrame, snips: pd.DataFrame, who: str | None) -> pd.DataFrame:
+    """Per-claim evidence hit (any selected snippet relevant) and sufficiency for one annotator.
+
+    ``who=None`` uses adjudicated labels. Fallback claims have no selected evidence,
+    so hit and sufficiency are 0 by definition.
+    """
+    rel = _final(snips, "relevant_same_event") if who is None else _labels(snips, "relevant_same_event", who)
+    sel = snips.assign(rel=rel)[_bool_col(snips["selected_topk"])]
+    fallback = _bool_col(claims["used_fallback"])
+    hits, suffs = [], []
+    suf_all = _final(claims, "sufficient_for_verification") if who is None else _labels(
+        claims, "sufficient_for_verification", who
+    )
+    for idx, sid in claims["sample_id"].items():
+        if fallback[idx]:
+            hits.append(0.0)
+            suffs.append(0.0)
+            continue
+        sub = sel.loc[sel["sample_id"] == sid, "rel"]
+        hits.append(float("nan") if sub.isna().any() or sub.empty else float((sub == 1).any()))
+        suffs.append(suf_all[idx])
+    return pd.DataFrame({"hit": hits, "sufficient": suffs, "fallback": fallback.values}, index=claims.index)
+
+
 def score_evidence_annotations(out_dir: Path) -> dict:
-    """Compute Sec 4.6 metrics after relevant_same_event / sufficiency filled."""
+    """Sec 4.6 metrics on adjudicated labels plus A-vs-B agreement.
+
+    Agreement is reported for snippet relevance and for claim-level hit / sufficiency,
+    over all claims and over the claims that passed tau.
+    """
     out_dir = Path(out_dir)
     claims = pd.read_csv(out_dir / "evidence_claims.csv")
     snips = pd.read_csv(out_dir / "evidence_snippets.csv")
-    snips["relevant"] = snips["relevant_same_event"].fillna(0).astype(int)
-    retrieved_prec = float(snips["relevant"].mean()) if len(snips) else 0.0
-    selected = snips[snips["selected_topk"] == True]  # noqa: E712
-    selected_prec = float(selected["relevant"].mean()) if len(selected) else 0.0
+    rel = _final(snips, "relevant_same_event")
+    selected = _bool_col(snips["selected_topk"])
+    final = _claim_level(claims, snips, None)
+    passed = ~final["fallback"]
 
-    # evidence-hit / sufficiency among non-fallback claims
-    non_fb = claims[claims["used_fallback"] == False]  # noqa: E712
-    hit = 0
-    for sid in non_fb["sample_id"]:
-        sub = snips[(snips["sample_id"] == sid) & (snips["selected_topk"] == True)]  # noqa: E712
-        if (sub["relevant"] == 1).any():
-            hit += 1
-    hit_rate = hit / len(non_fb) if len(non_fb) else 0.0
-    if "sufficient_for_verification" in claims.columns:
-        suf = claims.loc[non_fb.index, "sufficient_for_verification"].fillna(0).astype(int)
-        sufficiency = float(suf.mean()) if len(suf) else 0.0
-    else:
-        sufficiency = None
-    fallback = float(claims["used_fallback"].astype(float).mean()) if len(claims) else 0.0
+    lv = {who: _claim_level(claims, snips, who) for who in ANNOTATORS}
+    agree = {
+        "snippet_relevance": agreement(
+            _labels(snips, "relevant_same_event", "a"), _labels(snips, "relevant_same_event", "b")
+        ),
+    }
+    for field in ("hit", "sufficient"):
+        agree[f"claim_{field}_all"] = agreement(lv["a"][field], lv["b"][field])
+        agree[f"claim_{field}_tau_passing"] = agreement(lv["a"][field][passed], lv["b"][field][passed])
+
     return {
-        "retrieved_precision": retrieved_prec,
-        "selected_precision": selected_prec,
-        "evidence_hit_rate": hit_rate,
-        "sufficiency_rate": sufficiency,
-        "fallback_rate": fallback,
-        "n_claims": len(claims),
-        "n_non_fallback": len(non_fb),
+        "retrieved_precision": float(rel.dropna().mean()) if rel.notna().any() else None,
+        "selected_precision": float(rel[selected].dropna().mean()) if rel[selected].notna().any() else None,
+        "evidence_hit_rate": _rate(final["hit"][passed]),
+        "sufficiency_rate": _rate(final["sufficient"][passed]),
+        "fallback_rate": float(final["fallback"].mean()) if len(final) else 0.0,
+        "n_claims": int(len(claims)),
+        "n_non_fallback": int(passed.sum()),
+        "agreement": agree,
     }

@@ -1,4 +1,8 @@
-"""LoRA fine-tuning on Infodemic train split (Table 4)."""
+"""LoRA fine-tuning (Table 4) on a dataset's 70% train split, checkpoint selected on its 10% val split.
+
+Infodemic adapters give the Fine-Tuned / transfer rows of Tables 5–7; Rumors and ANS
+adapters give the in-domain rows of Tables 6.b / 7.b.
+"""
 
 from __future__ import annotations
 
@@ -70,6 +74,7 @@ def train_lora(
     train_df: pd.DataFrame,
     val_df: pd.DataFrame,
     output_dir: Path | None = None,
+    train_dataset: str = "infodemic",
 ) -> Path:
     """
     Fine-tune with Table 4 hyperparameters.
@@ -79,7 +84,7 @@ def train_lora(
     if model_key not in MODEL_IDS:
         raise ValueError(model_key)
     model_id = MODEL_IDS[model_key]
-    out = Path(output_dir or (LORA_DIR / model_key))
+    out = Path(output_dir or (LORA_DIR / train_dataset / model_key))
     out.mkdir(parents=True, exist_ok=True)
 
     token = get_hf_token()
@@ -156,6 +161,7 @@ def train_lora(
     meta = {
         "model_key": model_key,
         "model_id": model_id,
+        "train_dataset": train_dataset,
         "lora": {
             "r": LORA_R,
             "alpha": LORA_ALPHA,
@@ -174,4 +180,7 @@ def train_lora(
     }
     with (out / "train_meta.json").open("w", encoding="utf-8") as f:
         json.dump(meta, f, indent=2)
+    del trainer, model
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
     return best_dir

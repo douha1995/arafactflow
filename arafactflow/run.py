@@ -28,15 +28,18 @@ COMMANDS = (
     "e0",
     "e1",
     "e2",
+    "e2b",
     "e3",
     "e4e5",
     "e7",
+    "sig",
     "e8e9",
     "e10e11",
+    "score",
     "tables",
     "all",
 )
-ALL_SEQUENCE = ("prefetch", "e1", "e2", "e3", "e4e5", "e7", "e8e9", "e10e11", "tables")
+ALL_SEQUENCE = ("prefetch", "e1", "e2", "e2b", "e3", "e4e5", "e7", "sig", "e8e9", "e10e11", "tables")
 
 log = logging.getLogger("arafactflow")
 
@@ -61,12 +64,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-samples",
         type=int,
         default=None,
-        help="limit validation samples for e0 / e7 (smoke tests)",
+        help="limit samples for e0 / e7 (smoke tests)",
     )
     p.add_argument(
         "--skip-train",
         action="store_true",
-        help="e2: reuse saved LoRA adapters instead of training again",
+        help="e2 / e2b: reuse saved LoRA adapters instead of training again",
     )
     p.add_argument(
         "--cost-n",
@@ -112,7 +115,7 @@ def cmd_check(args: argparse.Namespace) -> int:
         assert_table2_counts,
         discover_dataset_files,
         load_all_datasets,
-        split_infodemic,
+        split_all,
         summarize_labels,
     )
 
@@ -136,8 +139,11 @@ def cmd_check(args: argparse.Namespace) -> int:
             report = assert_table2_counts(datasets)
             log.info("Table 2 comparison:\n%s", json.dumps(report, indent=2, default=str))
             log.info("label summaries: %s", {k: summarize_labels(v) for k, v in datasets.items()})
-            splits = split_infodemic(datasets["infodemic"])
-            log.info("Infodemic split sizes: %s", {k: len(v) for k, v in splits.items()})
+            splits = split_all(datasets)
+            log.info(
+                "split sizes (stratified 70/10/20, seed 42): %s",
+                {name: {s: len(v) for s, v in sp.items()} for name, sp in splits.items()},
+            )
             for name, r in report.items():
                 if not r["ok"]:
                     problems.append(f"Dataset '{name}' size differs from Table 2: {r['got']} vs {r['expected']}")
@@ -170,6 +176,9 @@ def run_command(command: str, args: argparse.Namespace) -> None:
     elif command == "e2":
         out = ev.run_e2_lora(model_keys=backbones, skip_train=args.skip_train)
         log.info("E2 finished: %d runs", len(out))
+    elif command == "e2b":
+        out = ev.run_e2b_indomain_lora(model_keys=backbones, skip_train=args.skip_train)
+        log.info("E2b (in-domain LoRA) finished: %d runs", len(out))
     elif command == "e3":
         res = ev.run_e3_stability(model_keys=backbones)
         log.info("E3 summary: %s", json.dumps(res, default=str)[:2000])
@@ -177,8 +186,11 @@ def run_command(command: str, args: argparse.Namespace) -> None:
         ev.run_e4_e5_ablations(model_keys=backbones)
         log.info("E4/E5 finished")
     elif command == "e7":
-        for b in backbones:
-            log.info("E7 (%s): %s", b, ev.run_e7_embeddings(model_key=b, max_samples=args.max_samples))
+        res = ev.run_e7_embeddings(model_keys=backbones, max_samples=args.max_samples)
+        log.info("E7: %s", json.dumps(res, default=str)[:2000])
+    elif command == "sig":
+        res = ev.run_significance(model_keys=backbones)
+        log.info("significance: %s", json.dumps(res, default=str)[:2000])
     elif command == "e8e9":
         for b in backbones:
             kwargs = {"n": args.cost_n} if args.cost_n else {}
@@ -187,6 +199,8 @@ def run_command(command: str, args: argparse.Namespace) -> None:
     elif command == "e10e11":
         for b in backbones:
             log.info("E10/E11 (%s): %s", b, ev.run_e10_e11_manual_exports(model_key=b))
+    elif command == "score":
+        log.info("manual annotation scores: %s", json.dumps(ev.score_manual_annotations(), indent=2, default=str))
     elif command == "tables":
         tables = ev.aggregate_tables()
         if not tables:

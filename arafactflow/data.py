@@ -12,12 +12,11 @@ from sklearn.model_selection import train_test_split
 
 from .config import (
     DATA_ROOT,
+    DATASET_NAMES,
     EXPECTED_COUNTS,
-    INFODEMIC_TEST_RATIO,
-    INFODEMIC_TRAIN_RATIO,
-    INFODEMIC_VAL_RATIO,
     LABEL_FAKE,
     LABEL_REAL,
+    SPLIT_RATIOS,
     SPLIT_SEED,
 )
 
@@ -314,22 +313,27 @@ def load_dataset(dataset: str, root: Path | None = None) -> pd.DataFrame:
 
 
 def load_all_datasets(root: Path | None = None) -> dict[str, pd.DataFrame]:
-    return {name: load_dataset(name, root=root) for name in ("infodemic", "rumors", "ans")}
+    return {name: load_dataset(name, root=root) for name in DATASET_NAMES}
 
 
-def split_infodemic(
+def split_dataset(
     df: pd.DataFrame,
+    name: str = "",
     seed: int = SPLIT_SEED,
 ) -> dict[str, pd.DataFrame]:
-    """70/10/20 random split with seed 42 (Sec 4.1)."""
-    assert abs(INFODEMIC_TRAIN_RATIO + INFODEMIC_VAL_RATIO + INFODEMIC_TEST_RATIO - 1.0) < 1e-6
+    """Stratified 70/10/20 train/val/test split with seed 42 (Sec 4.1).
+
+    Rows are individual tweets/claims, so ArCOV19-Rumors is split at the tweet level.
+    """
+    train_ratio, val_ratio, test_ratio = SPLIT_RATIOS
+    assert abs(train_ratio + val_ratio + test_ratio - 1.0) < 1e-6
     train_val, test = train_test_split(
         df,
-        test_size=INFODEMIC_TEST_RATIO,
+        test_size=test_ratio,
         random_state=seed,
         stratify=df["label"] if df["label"].nunique() > 1 else None,
     )
-    relative_val = INFODEMIC_VAL_RATIO / (INFODEMIC_TRAIN_RATIO + INFODEMIC_VAL_RATIO)
+    relative_val = val_ratio / (train_ratio + val_ratio)
     train, val = train_test_split(
         train_val,
         test_size=relative_val,
@@ -341,6 +345,14 @@ def split_infodemic(
         "val": val.reset_index(drop=True),
         "test": test.reset_index(drop=True),
     }
+
+
+def split_infodemic(df: pd.DataFrame, seed: int = SPLIT_SEED) -> dict[str, pd.DataFrame]:
+    return split_dataset(df, "infodemic", seed=seed)
+
+
+def split_all(datasets: dict[str, pd.DataFrame], seed: int = SPLIT_SEED) -> dict[str, dict[str, pd.DataFrame]]:
+    return {name: split_dataset(df, name, seed=seed) for name, df in datasets.items()}
 
 
 def summarize_labels(df: pd.DataFrame) -> dict[str, int]:
