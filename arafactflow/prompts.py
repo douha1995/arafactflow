@@ -58,16 +58,10 @@ def format_claim_restructure(input_text: str) -> str:
 
 
 def format_evidence_block(snippets: Iterable[dict]) -> str:
-    """Format ranked snippets as [{rank}] {title}: {snippet}."""
-    lines = []
-    for i, s in enumerate(snippets, start=1):
-        title = (s.get("title") or "").strip()
-        snippet = (s.get("snippet") or "").strip()
-        if title:
-            lines.append(f"[{i}] {title}: {snippet}")
-        else:
-            lines.append(f"[{i}] {snippet}")
-    return "\n".join(lines)
+    """One selected snippet per line as ``[{i}] {snippet}``; the snippet is the evidence unit (Sec 4.5)."""
+    return "\n".join(
+        f"[{i}] {(s.get('snippet') or '').strip()}" for i, s in enumerate(snippets, start=1)
+    )
 
 
 def format_fact_checking(claim: str, evidence_snippets: Iterable[dict]) -> str:
