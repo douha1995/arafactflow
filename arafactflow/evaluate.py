@@ -716,8 +716,11 @@ def score_manual_annotations() -> dict:
     from .export_manual import score_claim_restructure_annotations, score_evidence_annotations
 
     out: dict = {"claim_restructure": {}, "evidence_quality": None}
-    for path in sorted((MANUAL_DIR / "claim_restructure").glob("claim_restructure_n*.csv")):
+    sheets = sorted((MANUAL_DIR / "claim_restructure").glob("claim_restructure_n*.csv"))
+    for path in sheets:
         out["claim_restructure"][path.stem] = score_claim_restructure_annotations(path)
+    if len(sheets) > 1:
+        out["claim_restructure"]["pooled"] = score_claim_restructure_annotations(sheets)
     ev_dir = MANUAL_DIR / "evidence_quality"
     if (ev_dir / "evidence_claims.csv").exists():
         out["evidence_quality"] = score_evidence_annotations(ev_dir)

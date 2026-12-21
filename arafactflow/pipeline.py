@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from typing import Any, Literal
 
-from .config import K_SNIPPETS, LABEL_FAKE, LABEL_REAL, TAU
+from .config import K_SNIPPETS, LABEL_FAKE, TAU
 from .embeddings import EmbeddingRanker
 from .llm import LLMBackend
 from .prompts import (
@@ -111,10 +111,7 @@ class AraFactFlowPipeline:
             llm_calls = 1
             input_tokens += pred["input_tokens"]
             output_tokens += pred["output_tokens"]
-            label = pred["label"] or LABEL_REAL  # unparseable → count via metrics mismatch risk; keep None?
-            # Prefer leaving invalid as Fake? Paper expects Real/Fake. Mark invalid separately.
-            if pred["label"] is None:
-                label = LABEL_FAKE  # conservative; also store invalid flag
+            label = pred["label"] if pred["label"] is not None else LABEL_FAKE
             result = {
                 "mode": mode,
                 "input_text": text,

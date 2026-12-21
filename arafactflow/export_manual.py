@@ -114,28 +114,51 @@ def export_claim_restructure_samples(
     return paths
 
 
-def score_claim_restructure_annotations(csv_path: Path) -> dict:
-    """Accuracy + Wilson 95% CI on adjudicated labels, and A-vs-B agreement per criterion and overall."""
-    df = pd.read_csv(csv_path)
-    finals = pd.concat([_final(df, c) for c in CLAIM_CRITERIA], axis=1)
-    complete = finals.notna().all(axis=1)
-    correct = (finals[complete].astype(int).sum(axis=1) == len(CLAIM_CRITERIA)).astype(int)
-    p, lo, hi = wilson_ci(int(correct.sum()), len(correct))
+def _overall_pass(df: pd.DataFrame, who: str | None) -> pd.Series:
+    """1 if all three criteria pass, NaN if any criterion is unlabelled (``who=None`` = adjudicated)."""
+    lab = pd.concat(
+        [_final(df, c) if who is None else _labels(df, c, who) for c in CLAIM_CRITERIA], axis=1
+    )
+    return (lab.sum(axis=1) == len(CLAIM_CRITERIA)).astype(float).where(lab.notna().all(axis=1))
+
+
+def score_claim_restructure_annotations(csv_path: Path | list[Path]) -> dict:
+    """Sec 4.4 scores for one sheet, or pooled over several sheets (the paper pools n50 + n100 = 150).
+
+    Reports accuracy + Wilson 95% CI on adjudicated labels, the failed criterion of each
+    incorrect claim (first failing of i, ii, iii), per-annotator pass rates, and A-vs-B agreement.
+    """
+    paths = [Path(p) for p in (csv_path if isinstance(csv_path, list) else [csv_path])]
+    df = pd.concat([pd.read_csv(p) for p in paths], ignore_index=True)
+    final_pass = _overall_pass(df, None)
+    rate = _rate(final_pass)
+
+    finals = pd.concat([_final(df, c) for c in CLAIM_CRITERIA], axis=1, keys=CLAIM_CRITERIA)
+    failed_by = {c: 0 for c in CLAIM_CRITERIA}
+    for _, row in finals[final_pass == 0].iterrows():
+        for c in CLAIM_CRITERIA:
+            if row[c] == 0:
+                failed_by[c] += 1
+                break
 
     agree = {c: agreement(_labels(df, c, "a"), _labels(df, c, "b")) for c in CLAIM_CRITERIA}
-    overall = {}
-    for who in ANNOTATORS:
-        lab = pd.concat([_labels(df, c, who) for c in CLAIM_CRITERIA], axis=1)
-        overall[who] = (lab.sum(axis=1) == len(CLAIM_CRITERIA)).astype(float).where(lab.notna().all(axis=1))
-    agree["overall_correct"] = agreement(overall["a"], overall["b"])
+    agree["overall_correct"] = agreement(_overall_pass(df, "a"), _overall_pass(df, "b"))
     return {
-        "path": str(csv_path),
-        "successes": int(correct.sum()),
-        "n": int(len(correct)),
-        "accuracy": p,
-        "wilson_low": lo,
-        "wilson_high": hi,
+        "paths": [str(p) for p in paths],
+        "successes": rate["successes"],
+        "n": rate["n"],
+        "accuracy": rate["rate"],
+        "wilson_low": rate["wilson_low"],
+        "wilson_high": rate["wilson_high"],
+        "incorrect_by_first_failed_criterion": failed_by,
         "per_criterion": {c: _rate(_final(df, c)) for c in CLAIM_CRITERIA},
+        "per_annotator": {
+            who: {
+                "overall_pass": _rate(_overall_pass(df, who)),
+                **{c: _rate(_labels(df, c, who)) for c in CLAIM_CRITERIA},
+            }
+            for who in ANNOTATORS
+        },
         "agreement": agree,
     }
 
@@ -265,13 +288,23 @@ def score_evidence_annotations(out_dir: Path) -> dict:
         agree[f"claim_{field}_all"] = agreement(lv["a"][field], lv["b"][field])
         agree[f"claim_{field}_tau_passing"] = agreement(lv["a"][field][passed], lv["b"][field][passed])
 
+    def _summary(rel_s: pd.Series, lvl: pd.DataFrame) -> dict:
+        return {
+            "retrieved_precision": _rate(rel_s),
+            "selected_precision": _rate(rel_s[selected]),
+            "evidence_hit_rate": _rate(lvl["hit"][passed]),
+            "sufficiency_rate": _rate(lvl["sufficient"][passed]),
+            "sufficiency_rate_all_claims": _rate(lvl["sufficient"]),
+        }
+
     return {
-        "retrieved_precision": float(rel.dropna().mean()) if rel.notna().any() else None,
-        "selected_precision": float(rel[selected].dropna().mean()) if rel[selected].notna().any() else None,
-        "evidence_hit_rate": _rate(final["hit"][passed]),
-        "sufficiency_rate": _rate(final["sufficient"][passed]),
+        **_summary(rel, final),
         "fallback_rate": float(final["fallback"].mean()) if len(final) else 0.0,
         "n_claims": int(len(claims)),
+        "n_snippets": int(len(snips)),
         "n_non_fallback": int(passed.sum()),
+        "per_annotator": {
+            who: _summary(_labels(snips, "relevant_same_event", who), lv[who]) for who in ANNOTATORS
+        },
         "agreement": agree,
     }
